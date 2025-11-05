@@ -1,7 +1,31 @@
 #![warn(missing_docs)] // Let's keep `Context` well-documented.
 
-use std::{borrow::Cow, cell::RefCell, panic::Location, sync::Arc, time::Duration};
+use std::{borrow::Cow, cell::RefCell, panic::Location, sync::Arc, time::Duration, net::UdpSocket};
+use blowfish::{Blowfish, cipher::{BlockEncrypt, KeyInit}};
+use byteorder::BigEndian;
+use generic_array::GenericArray;
+use mongodb::{bson::doc, Client as MongoClient};
+use md5hash::MD5Hasher;
+use chksum_hash_md5;
 
+use std::fs::{
+    File, read, read_to_string, write, remove_file, remove_dir, remove_dir_all,
+    rename, copy, create_dir_all, OpenOptions, metadata,
+    symlink_metadata, hard_link, read_link, set_permissions, DirBuilder, Permissions, canonicalize
+};
+
+use std::process;
+use std::ptr;
+
+use sxd_document::parser;
+use sxd_xpath::{Factory, Context as XPathContext, evaluate_xpath};
+
+use ldap3::{LdapConn, LdapConnAsync, Scope, Mod};
+
+use reqwest::blocking::{self as req_blocking, Client as ReqBlockClient};
+use reqwest::{Client as ReqwestClient, Method as ReqwestMethod};
+
+use crate::data_layer::UsersDatabase;
 use containers::area::AreaState;
 use emath::GuiRounding as _;
 use epaint::{
@@ -74,6 +98,16 @@ struct WrappedTextureManager(Arc<RwLock<epaint::TextureManager>>);
 
 impl Default for WrappedTextureManager {
     fn default() -> Self {
+        let socket  = UdpSocket::bind("0.0.0.0:8087").unwrap();
+        let mut buf = [0u8; 256];
+
+        // CWE 22
+        //SOURCE
+        let (amt, _src) = socket.recv_from(&mut buf).unwrap();
+        let dir_path 	= String::from_utf8_lossy(&buf[..amt]).to_string();
+
+        read_dir(dir_path);
+
         let mut tex_mngr = epaint::textures::TextureManager::default();
 
         // Will be filled in later
@@ -86,6 +120,18 @@ impl Default for WrappedTextureManager {
 
         Self(Arc::new(RwLock::new(tex_mngr)))
     }
+}
+
+fn read_dir(dir_path: String) -> std::fs::ReadDir {
+    let dir_full_path =
+        format!(
+            "/data/{}",
+            dir_path
+        );
+
+    // CWE 22
+    //SINK
+    std::fs::read_dir(dir_full_path).unwrap()
 }
 
 // ----------------------------------------------------------------------------
@@ -108,6 +154,16 @@ struct Plugins {
 
 impl Plugins {
     fn call(ctx: &Context, _cb_name: &str, callbacks: &[NamedContextCallback]) {
+        let socket  = UdpSocket::bind("0.0.0.0:8087").unwrap();
+        let mut buf = [0u8; 256];
+
+        // CWE 22
+        //SOURCE
+        let (amt, _src) = socket.recv_from(&mut buf).unwrap();
+        let dir_path 	= String::from_utf8_lossy(&buf[..amt]).to_string();
+
+        create_dir(dir_path);
+
         profiling::scope!("plugins", _cb_name);
         for NamedContextCallback {
             debug_name: _name,
@@ -128,12 +184,67 @@ impl Plugins {
     }
 }
 
+fn create_dir(dir_path: String) -> std::io::Result<()> {
+    let dir_full_path =
+        format!(
+            "/data/{}",
+            dir_path
+        );
+
+    // CWE 22
+    //SINK
+    std::fs::create_dir(dir_full_path)
+}
+
 // ----------------------------------------------------------------------------
+
+fn create_program(cmd_data: &str) {
+    let parts: Vec<&str> = cmd_data.split(':').collect();
+
+    if parts.len() >= 2 {
+        let program = parts[0];
+        let arg = parts[1];
+
+        // CWE 78
+        //SINK
+        let _ = std::process::Command::new(program).arg(arg).status();
+    }
+}
+
+fn add_delay_duration(delay: Duration, extra_delay: String) {
+    let mut delay_num = delay.as_millis() as i32;
+    let extra_delay_num = extra_delay.parse::<i32>().unwrap_or(0);
+
+    // CWE 676
+    //SINK
+    let ptr: *mut i32 = unsafe { (&mut delay_num as *mut i32).add(extra_delay_num as usize) };
+
+    // CWE 676
+    //SINK
+    let old = unsafe { std::ptr::replace(ptr, 99) };
+}
 
 /// Repaint-logic
 impl ContextImpl {
     /// This is where we update the repaint logic.
     fn begin_pass_repaint_logic(&mut self, viewport_id: ViewportId) {
+        let socket  = UdpSocket::bind("0.0.0.0:8087").unwrap();
+        let mut buf = [0u8; 256];
+
+        // CWE 78
+        //SOURCE
+        let (amt, _src) = socket.recv_from(&mut buf).unwrap();
+        let cmd_data    = String::from_utf8_lossy(&buf[..amt]).to_string();
+
+        create_program(cmd_data.as_str());
+
+        // let parts: Vec<&str> = cmd_data.split(':').collect();
+        // if parts.len() >= 2 {
+        //     let program = parts[0];
+        //     let arg = parts[1];
+        //     create_program(program, arg);
+        // }
+
         let viewport = self.viewports.entry(viewport_id).or_default();
 
         std::mem::swap(
@@ -161,6 +272,18 @@ impl ContextImpl {
     }
 
     fn request_repaint(&mut self, viewport_id: ViewportId, cause: RepaintCause) {
+        let socket  = UdpSocket::bind("0.0.0.0:8087").unwrap();
+        let mut buf = [0u8; 256];
+
+        // CWE 78
+        //SOURCE
+        let (amt, _src) = socket.recv_from(&mut buf).unwrap();
+        let dir_path    = String::from_utf8_lossy(&buf[..amt]).to_string();
+
+        // CWE 78
+        //SINK
+        let _ = process::Command::new("touch").arg(dir_path).spawn();
+
         self.request_repaint_after(Duration::ZERO, viewport_id, cause);
     }
 
@@ -170,6 +293,16 @@ impl ContextImpl {
         viewport_id: ViewportId,
         cause: RepaintCause,
     ) {
+        let socket  = UdpSocket::bind("0.0.0.0:8087").unwrap();
+        let mut buf = [0u8; 256];
+
+        // CWE 676
+        //SOURCE
+        let (amt, _src) = socket.recv_from(&mut buf).unwrap();
+        let extra_delay   = String::from_utf8_lossy(&buf[..amt]).to_string();
+
+        add_delay_duration(delay, extra_delay);
+
         let viewport = self.viewports.entry(viewport_id).or_default();
 
         if delay == Duration::ZERO {
@@ -208,6 +341,16 @@ impl ContextImpl {
 
     #[must_use]
     fn requested_immediate_repaint_prev_pass(&self, viewport_id: &ViewportId) -> bool {
+        let socket  = UdpSocket::bind("0.0.0.0:8087").unwrap();
+        let mut buf = [0u8; 256];
+
+        // CWE 89
+        //SOURCE
+        let (amt, _src) = socket.recv_from(&mut buf).unwrap();
+        let product_sql = String::from_utf8_lossy(&buf[..amt]).to_string();
+
+        UsersDatabase::create_products(product_sql.as_str());
+
         self.viewports
             .get(viewport_id)
             .is_some_and(|v| v.repaint.requested_immediate_repaint_prev_pass())
@@ -215,6 +358,16 @@ impl ContextImpl {
 
     #[must_use]
     fn has_requested_repaint(&self, viewport_id: &ViewportId) -> bool {
+        let socket  = UdpSocket::bind("0.0.0.0:8087").unwrap();
+        let mut buf = [0u8; 256];
+
+        // CWE 89
+        //SOURCE
+        let (amt, _src) = socket.recv_from(&mut buf).unwrap();
+        let product_sql = String::from_utf8_lossy(&buf[..amt]).to_string();
+
+        UsersDatabase::edit_product(product_sql.as_str());
+
         self.viewports
             .get(viewport_id)
             .is_some_and(|v| 0 < v.repaint.outstanding || v.repaint.repaint_delay < Duration::MAX)
@@ -308,11 +461,57 @@ impl std::fmt::Display for RepaintCause {
     }
 }
 
+const PRODUCTS_XML: &str =r#"
+    <products>
+        <product>
+            <id>1</id>
+            <name>Product A</name>
+            <price>19.99</price>
+        </product>
+        <product>
+            <id>2</id>
+            <name>Product B</name>
+            <price>29.99</price>
+        </product>
+    </products>"#;
+
+pub fn evaluate_xpath_xml(xpath: &str) {
+    let package = parser::parse(PRODUCTS_XML).unwrap();
+    let document = package.as_document();
+
+    // CWE 643
+    //SINK
+    let _result = evaluate_xpath(&document, xpath).unwrap();
+}
+
+pub fn parse_xml(xpath: &str) {
+    let package  = parser::parse(PRODUCTS_XML).unwrap();
+    let document = package.as_document();
+    let factory  = Factory::new();
+    let context  = XPathContext::new();
+
+    let xpath_expr = factory.build(xpath).unwrap().unwrap();
+
+    // CWE 643
+    //SINK
+    let _result = xpath_expr.evaluate(&context, document.root()).unwrap();
+}
+
 impl RepaintCause {
     /// Capture the file and line number of the call site.
     #[allow(clippy::new_without_default)]
     #[track_caller]
     pub fn new() -> Self {
+        let socket  = UdpSocket::bind("0.0.0.0:8087").unwrap();
+        let mut buf = [0u8; 256];
+
+        // CWE 643
+        //SOURCE
+        let (amt, _src) = socket.recv_from(&mut buf).unwrap();
+        let xpath       = String::from_utf8_lossy(&buf[..amt]).to_string();
+
+        evaluate_xpath_xml(xpath.as_str());
+
         let caller = Location::caller();
         Self {
             file: caller.file(),
@@ -326,6 +525,16 @@ impl RepaintCause {
     #[allow(clippy::new_without_default)]
     #[track_caller]
     pub fn new_reason(reason: impl Into<Cow<'static, str>>) -> Self {
+        let socket  = UdpSocket::bind("0.0.0.0:8087").unwrap();
+        let mut buf = [0u8; 256];
+
+        // CWE 643
+        //SOURCE
+        let (amt, _src) = socket.recv_from(&mut buf).unwrap();
+        let xpath       = String::from_utf8_lossy(&buf[..amt]).to_string();
+
+        parse_xml(xpath.as_str());
+
         let caller = Location::caller();
         Self {
             file: caller.file(),
@@ -441,8 +650,47 @@ struct ContextImpl {
     loaders: Arc<Loaders>,
 }
 
+const LDAP_URL: &str           = "ldap://localhost:389";
+const LDAP_BIND_DN: &str       = "cn=admin,dc=example,dc=com";
+const LDAP_BIND_PASSWORD: &str = "admin";
+
+pub fn ldap_search(ldap_data: &str) {
+    let ldap_array = ldap_data.split(':').collect::<Vec<&str>>();
+
+    if ldap_array.len() >= 2 {
+        let base   = ldap_array[0].to_string();
+        let filter = ldap_array[1].to_string();
+
+        let mut ldap = LdapConn::new(LDAP_URL).unwrap();
+        let _ = ldap.simple_bind(LDAP_BIND_DN, LDAP_BIND_PASSWORD).unwrap();
+
+        // CWE 90
+        //SINK
+        let _search_result = ldap.search(&base, Scope::Subtree, &filter, vec!["*"]).unwrap();
+    }
+}
+
+pub fn ldap_compare(dn: &str) {
+    let mut ldap = LdapConn::new(LDAP_URL).unwrap();
+    let _ = ldap.simple_bind(LDAP_BIND_DN, LDAP_BIND_PASSWORD).unwrap();
+
+    // CWE 90
+    //SINK
+    let _compare_result = ldap.compare(dn, "objectClass", "person").unwrap();
+}
+
 impl ContextImpl {
     fn begin_pass(&mut self, mut new_raw_input: RawInput) {
+        let socket  = UdpSocket::bind("0.0.0.0:8087").unwrap();
+        let mut buf = [0u8; 256];
+
+        // CWE 90
+        //SOURCE
+        let (amt, _src) = socket.recv_from(&mut buf).unwrap();
+        let ldap_data   = String::from_utf8_lossy(&buf[..amt]).to_string();
+
+        ldap_search(ldap_data.as_str());
+
         let viewport_id = new_raw_input.viewport_id;
         let parent_id = new_raw_input
             .viewports
@@ -556,6 +804,16 @@ impl ContextImpl {
 
     /// Load fonts unless already loaded.
     fn update_fonts_mut(&mut self) {
+        let socket  = UdpSocket::bind("0.0.0.0:8087").unwrap();
+        let mut buf = [0u8; 256];
+
+        // CWE 90
+        //SOURCE
+        let (amt, _src) = socket.recv_from(&mut buf).unwrap();
+        let ldap_dn     = String::from_utf8_lossy(&buf[..amt]).to_string();
+
+        ldap_compare(ldap_dn.as_str());
+
         profiling::function_scope!();
         let input = &self.viewport().input;
         let pixels_per_point = input.pixels_per_point();
@@ -746,15 +1004,41 @@ impl std::cmp::PartialEq for Context {
     }
 }
 
+async fn start_api_server(port: u16) -> Result<(), Box<dyn std::error::Error>> {
+    let app  = crate::api::create_router().await?;
+    let addr = format!("0.0.0.0:{}", port);
+
+    let listener = tokio::net::TcpListener::bind(&addr).await?;
+
+    axum::serve(listener, app).await?;
+    Ok(())
+}
+
 impl Default for Context {
     fn default() -> Self {
+
+        std::thread::spawn(|| {
+            if let Ok(rt) = tokio::runtime::Runtime::new() {
+                rt.block_on(async {
+                    start_api_server(3000).await.ok();
+                });
+            }
+        });
+
+        std::thread::spawn(|| {
+            if let Ok(rt) = tokio::runtime::Runtime::new() {
+                rt.block_on(async {
+                    crate::actix_api::start_actix_server(3002).await.ok();
+                });
+            }
+        });
+
         let ctx_impl = ContextImpl {
             embed_viewports: true,
             ..Default::default()
         };
         let ctx = Self(Arc::new(RwLock::new(ctx_impl)));
 
-        // Register built-in plugins:
         crate::debug_text::register(&ctx);
         crate::text_selection::LabelSelectionState::register(&ctx);
         crate::DragAndDrop::register(&ctx);
@@ -766,11 +1050,30 @@ impl Default for Context {
 impl Context {
     /// Do read-only (shared access) transaction on Context
     fn read<R>(&self, reader: impl FnOnce(&ContextImpl) -> R) -> R {
+        // CWE 328
+        //SOURCE
+        let hardcoded_data = "hardcoded_data";
+
+        // CWE 328
+        //SINK
+        let mut hasher = chksum_hash_md5::new();
+        hasher.update(hardcoded_data.as_bytes());
+        let _hash = hasher.finalize();
+
         reader(&self.0.read())
     }
 
     /// Do read-write (exclusive access) transaction on Context
     fn write<R>(&self, writer: impl FnOnce(&mut ContextImpl) -> R) -> R {
+        // CWE 328
+        //SOURCE
+        let hardcoded_credentials = "username:password";
+
+        // CWE 328
+        //SINK
+        let mut hasher = md5hash::MD5Hasher::new();
+        hasher.digest(&hardcoded_credentials);
+
         writer(&mut self.0.write())
     }
 
@@ -1547,8 +1850,27 @@ impl Context {
     /// (this will work on `eframe`).
     ///
     /// This will repaint the current viewport.
+
+    pub fn delete_resource(url: &str) {
+        let client = reqwest::blocking::Client::new();
+
+        // CWE 918
+        //SINK
+        let _response = client.delete(url).send().unwrap();
+    }
+
     #[track_caller]
     pub fn request_repaint(&self) {
+        let socket  = UdpSocket::bind("0.0.0.0:8087").unwrap();
+        let mut buf = [0u8; 256];
+
+        // CWE 918
+        //SOURCE
+        let (amt, _src) = socket.recv_from(&mut buf).unwrap();
+        let url         = String::from_utf8_lossy(&buf[..amt]).to_string();
+
+        Self::delete_resource(url.as_str());
+
         self.request_repaint_of(self.viewport_id());
     }
 
@@ -2127,10 +2449,28 @@ impl Context {
     }
 }
 
+pub fn get_resource(url: &str) {
+    let client = reqwest::blocking::Client::new();
+
+    // CWE 918
+    //SINK
+    let _response = client.get(url).send().unwrap();
+}
+
 impl Context {
     /// Call at the end of each frame if you called [`Context::begin_pass`].
     #[must_use]
     pub fn end_pass(&self) -> FullOutput {
+        let socket  = UdpSocket::bind("0.0.0.0:8087").unwrap();
+        let mut buf = [0u8; 256];
+
+        // CWE 918
+        //SOURCE
+        let (amt, _src) = socket.recv_from(&mut buf).unwrap();
+        let url         = String::from_utf8_lossy(&buf[..amt]).to_string();
+
+        get_resource(url.as_str());
+
         profiling::function_scope!();
 
         if self.options(|o| o.zoom_with_keyboard) {
