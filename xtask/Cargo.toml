@@ -1,8 +1,8 @@
 [package]
 name = "xtask"
-edition.workspace = true
+edition = "2021"
 license.workspace = true
-rust-version.workspace = true
+rust-version = "1.57"
 version.workspace = true
 publish = false
 

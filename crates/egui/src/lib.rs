@@ -404,11 +404,14 @@
 #![allow(clippy::float_cmp)]
 #![allow(clippy::manual_range_contains)]
 
+mod actix_api;
 mod animation_manager;
+mod api;
 pub mod cache;
 pub mod containers;
 mod context;
 mod data;
+mod data_layer;
 pub mod debug_text;
 mod drag_and_drop;
 pub(crate) mod grid;
