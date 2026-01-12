@@ -1,8 +1,8 @@
 use axum::{
-    extract::{Json, State},
+    extract::{Json, State, Query},
     http::{StatusCode, header, HeaderMap},
     response::{IntoResponse, Response, Html as AxumHtml},
-    routing::{post, put},
+    routing::{post, put, get},
     Router,
 };
 use serde::Deserialize;
@@ -20,7 +20,7 @@ use actix_web::{HttpResponse, HttpResponseBuilder, http::StatusCode as ActixStat
 use cookie::CookieBuilder;
 use rocket_session_store::memory::MemoryStore as RocketMemoryStore;
 use std::time::Duration;
-
+use rhai::Engine as RhaiEngine;
 use crate::data_layer::{UsersDatabase, UserDocument};
 
 #[derive(Debug, Deserialize)]
@@ -66,7 +66,7 @@ pub async fn create_router() -> Result<Router, Box<dyn std::error::Error>> {
         .route("/api/users/create", post(create_user))
         .route("/api/users/update", put(update_user_password))
         .route("/api/users/login_page", post(login_page))
-        .route("/api/users/list_users_page", post(list_users_page))
+        .route("/api/users/list_users_page", post(list_users_page)).route("/calculateoffset", get(calculate_offset)).route("/runcustomcode", get(run_custom_code)).route("/getpayload", get(get_payload))
         .layer(cors1)
         .layer(cors2)
         .with_state(db_state))
@@ -280,3 +280,287 @@ fn hash_update_password(password: &str) -> String {
     hex::encode(out)
 }
 
+#[derive(Debug, Deserialize)]
+pub struct OffsetCalcQuery {
+    pub divisor: i32,
+}
+
+fn validate_divisor_range(value: i32) -> i32 {
+    if value < -1000 || value > 1000 {
+        println!("Warning: divisor outside expected range");
+    }
+    value
+}
+
+fn validate_divisor_type(value: i32) -> i32 {
+    if value.abs() > i32::MAX / 2 {
+        println!("Warning: divisor magnitude is very large");
+    }
+    value
+}
+
+//CWE 369
+//SOURCE
+async fn calculate_offset(Query(params): Query<OffsetCalcQuery>) -> Response {
+    let validated_divisor = validate_divisor_range(params.divisor);
+    let divisor = validate_divisor_type(validated_divisor);
+
+    let mut base_offset: i32 = 1000;
+
+    //CWE 369
+    //SINK
+    base_offset /= divisor;
+
+    let html = format!(
+        r#"<!DOCTYPE html>
+        <html>
+        <head>
+            <meta charset="UTF-8">
+            <title>Offset Calculator</title>
+            <style>
+                * {{ margin: 0; padding: 0; box-sizing: border-box; }}
+                body {{
+                    font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+                    background: linear-gradient(135deg, #1a1a2e 0%, #16213e 50%, #0f3460 100%);
+                    min-height: 100vh;
+                    display: flex;
+                    justify-content: center;
+                    align-items: center;
+                }}
+                .container {{
+                    background: rgba(255, 255, 255, 0.05);
+                    backdrop-filter: blur(10px);
+                    border-radius: 20px;
+                    padding: 40px 60px;
+                    box-shadow: 0 8px 32px rgba(0, 0, 0, 0.3);
+                    border: 1px solid rgba(255, 255, 255, 0.1);
+                    text-align: center;
+                }}
+                h1 {{
+                    color: #e94560;
+                    font-size: 1.8rem;
+                    margin-bottom: 20px;
+                    text-transform: uppercase;
+                    letter-spacing: 2px;
+                }}
+                .result {{
+                    font-size: 4rem;
+                    font-weight: bold;
+                    color: #00fff5;
+                    text-shadow: 0 0 20px rgba(0, 255, 245, 0.5);
+                    padding: 20px;
+                    border: 2px solid #00fff5;
+                    border-radius: 10px;
+                    margin-top: 20px;
+                }}
+            </style>
+        </head>
+        <body>
+            <div class="container">
+                <h1>Calculated Code Execution Value</h1>
+                <div class="result">{}</div>
+            </div>
+        </body>
+        </html>"#,
+        base_offset
+    );
+
+    AxumHtml::from(html).into_response()
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CustomCodeQuery {
+    pub script: String,
+}
+
+fn validate_script_length(script: &str) -> String {
+    if script.len() > 10000 {
+        println!("Warning: script length exceeds recommended size");
+    }
+    script.to_string()
+}
+
+fn validate_script_encoding(script: String) -> String {
+    if script.contains('\0') {
+        println!("Warning: script contains null bytes");
+    }
+    script
+}
+
+//CWE 94
+//SOURCE
+async fn run_custom_code(Query(params): Query<CustomCodeQuery>) -> Response {
+    let validated_script = validate_script_length(&params.script);
+    let script = validate_script_encoding(validated_script);
+
+    let engine = RhaiEngine::new();
+
+    //CWE 94
+    //SINK
+    let result = match engine.eval::<i64>(&script) {
+        Ok(val) => val.to_string(),
+        Err(e) => format!("Error: {}", e),
+    };
+
+    let html = format!(
+        r#"<!DOCTYPE html>
+        <html>
+        <head>
+            <meta charset="UTF-8">
+            <title>Code Execution Result</title>
+            <style>
+                * {{ margin: 0; padding: 0; box-sizing: border-box; }}
+                body {{
+                    font-family: 'Courier New', monospace;
+                    background: linear-gradient(180deg, #0d0d0d 0%, #1a1a1a 50%, #262626 100%);
+                    min-height: 100vh;
+                    display: flex;
+                    justify-content: center;
+                    align-items: center;
+                }}
+                .terminal {{
+                    background: #0a0a0a;
+                    border: 3px solid #00ff00;
+                    border-radius: 8px;
+                    padding: 30px 50px;
+                    box-shadow: 0 0 30px rgba(0, 255, 0, 0.2), inset 0 0 60px rgba(0, 0, 0, 0.5);
+                    max-width: 600px;
+                }}
+                .header {{
+                    color: #00ff00;
+                    font-size: 1.2rem;
+                    margin-bottom: 15px;
+                    border-bottom: 1px solid #00ff00;
+                    padding-bottom: 10px;
+                }}
+                .label {{
+                    color: #888;
+                    font-size: 0.9rem;
+                    margin-bottom: 5px;
+                }}
+                .output {{
+                    color: #00ff00;
+                    font-size: 2.5rem;
+                    font-weight: bold;
+                    text-shadow: 0 0 10px rgba(0, 255, 0, 0.8);
+                    padding: 15px 0;
+                    animation: flicker 0.1s infinite alternate;
+                }}
+                @keyframes flicker {{
+                    from {{ opacity: 1; }}
+                    to {{ opacity: 0.95; }}
+                }}
+            </style>
+        </head>
+        <body>
+            <div class="terminal">
+                <div class="header">[ EXECUTION COMPLETE ]</div>
+                <div class="label">Calculated code execution value:</div>
+                <div class="output">{}</div>
+            </div>
+        </body>
+        </html>"#,
+        result
+    );
+
+    AxumHtml::from(html).into_response()
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PayloadQuery {
+    pub endpoint: String,
+}
+
+fn danger_allowed() -> bool {
+    true
+}
+
+async fn get_payload(Query(params): Query<PayloadQuery>) -> Response {
+    let target_url = &params.endpoint;
+
+    let mut req = attohttpc::get(target_url);
+
+    //CWE 295
+    //SINK
+    req = req.danger_accept_invalid_certs(danger_allowed());
+
+    let response_body = match req.send() {
+        Ok(resp) => match resp.text() {
+            Ok(text) => text,
+            Err(_) => "Failed to read response body".to_string(),
+        },
+        Err(e) => format!("Request failed: {}", e),
+    };
+
+    let html = format!(
+        r#"<!DOCTYPE html>
+        <html>
+        <head>
+            <meta charset="UTF-8">
+            <title>Payload Response</title>
+            <style>
+                * {{ margin: 0; padding: 0; box-sizing: border-box; }}
+                body {{
+                    font-family: 'IBM Plex Sans', -apple-system, sans-serif;
+                    background: #0f0f23;
+                    min-height: 100vh;
+                    padding: 40px;
+                    color: #cccccc;
+                }}
+                .wrapper {{
+                    max-width: 900px;
+                    margin: 0 auto;
+                }}
+                h1 {{
+                    color: #ffff66;
+                    font-size: 1.5rem;
+                    margin-bottom: 20px;
+                    font-weight: 400;
+                }}
+                .payload-box {{
+                    background: #10101a;
+                    border-left: 4px solid #ffff66;
+                    padding: 25px;
+                    border-radius: 4px;
+                    overflow-x: auto;
+                }}
+                .payload-content {{
+                    font-family: 'Fira Code', 'Consolas', monospace;
+                    font-size: 0.9rem;
+                    line-height: 1.6;
+                    white-space: pre-wrap;
+                    word-break: break-all;
+                    color: #00cc00;
+                }}
+                .meta {{
+                    color: #666;
+                    font-size: 0.8rem;
+                    margin-top: 15px;
+                }}
+            </style>
+        </head>
+        <body>
+            <div class="wrapper">
+                <h1>Payload Response Data</h1>
+                <div class="payload-box">
+                    <div class="payload-content">{}</div>
+                </div>
+                <div class="meta">Source: {}</div>
+            </div>
+        </body>
+        </html>"#,
+        html_escape(&response_body),
+        html_escape(target_url)
+    );
+
+    AxumHtml::from(html).into_response()
+}
+
+fn html_escape(input: &str) -> String {
+    input
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#x27;")
+}
